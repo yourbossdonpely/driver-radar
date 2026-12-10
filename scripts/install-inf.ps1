@@ -1,6 +1,10 @@
 param(
   [Parameter(Mandatory = $true)][string]$Root,
-  [Parameter(Mandatory = $true)][string]$OutFile
+  [Parameter(Mandatory = $true)][string]$OutFile,
+  # Optional: install only these INF files. The caller passes the INFs that
+  # declare this machine's hardware ID, so a multi-board package never stages
+  # another PC maker's driver.
+  [string[]]$Include = @()
 )
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
@@ -9,6 +13,21 @@ $results = New-Object System.Collections.ArrayList
 
 $infPattern = Join-Path $Root '*.inf'
 $packages = @(Get-ChildItem -Path $Root -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue)
+
+if ($Include.Count -gt 0) {
+  $wanted = @($Include | ForEach-Object { [System.IO.Path]::GetFullPath($_) })
+  $packages = @($packages | Where-Object { $wanted -contains [System.IO.Path]::GetFullPath($_.FullName) })
+  if ($packages.Count -eq 0) {
+    $payload = [ordered]@{
+      ok      = $false
+      error   = 'None of the matched .inf files were found in the package.'
+      results = @()
+      reboot  = $false
+    }
+    [System.IO.File]::WriteAllText($OutFile, ($payload | ConvertTo-Json -Depth 5 -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    exit 0
+  }
+}
 
 if ($packages.Count -eq 0) {
   $payload = [ordered]@{

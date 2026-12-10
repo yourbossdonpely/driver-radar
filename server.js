@@ -14,12 +14,13 @@ const ignored = require('./lib/ignored');
 const { DATA_DIR } = require('./lib/paths');
 const { checkAdmin, isAdminSync } = require('./lib/admin');
 const updater = require('./lib/updater');
+const selfupdate = require('./lib/selfupdate');
 const appSettings = require('./lib/settings');
 
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 7788);
-const VERSION = '2.1.0';
+const VERSION = '2.1.1';
 const PLATFORM = process.platform;
 const IS_WINDOWS = PLATFORM === 'win32';
 
@@ -419,32 +420,46 @@ async function handleApi(req, res, url) {
       return json(res, 200, { ok: true, needsOpen: true, file: downloaded.file, name: downloaded.name });
     }
     if (isSetupExe) {
-      // Silent install. NSIS takes /S plus an explicit /D= folder: with the
-      // default folder it silently aborts on a fresh PC (seen in testing).
-      // Reuse the previous install folder when one is registered. The data
-      // folder (downloads, backups) is preserved by the installer. The user
-      // reopens DriverRadar when it finishes.
-      let installDir = process.env.LOCALAPPDATA
-        ? path.join(process.env.LOCALAPPDATA, 'DriverRadar')
-        : null;
-      try {
-        const { execFileSync } = require('node:child_process');
-        const reg = execFileSync(
-          'reg',
-          ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DriverRadar', '/v', 'InstallLocation'],
-          { encoding: 'utf8' },
-        );
-        const m = /InstallLocation\s+REG_SZ\s+"?([^"\r\n]+)"?/.exec(reg);
-        if (m && m[1].trim()) installDir = m[1].trim();
-      } catch {
-        /* no previous install — use the default folder */
-      }
+      // Silent install, and wait for the result. NSIS takes /S plus an explicit
+      // /D= folder: with the default folder it silently aborted on a fresh PC
+      // (found in testing). Installing into the folder the shell runs from
+      // keeps the update in place instead of adding a second copy.
+      const installDir = selfupdate.desktopInstallDir(ROOT);
       const args = updater.installerArgs(downloaded.name, installDir);
-      updateState = { ...updateState, stage: 'installing' };
-      const child = spawn(downloaded.file, args, { detached: true, stdio: 'ignore', windowsHide: true });
-      child.on('error', () => {});
-      child.unref();
-      json(res, 200, { ok: true, installing: true, name: downloaded.name, latest: info.latest });
+      updateState = { ...updateState, stage: 'installing', installDir, args };
+      const result = await selfupdate.installDesktopUpdate({
+        file: downloaded.file,
+        args,
+        dir: installDir,
+        latest: info.latest,
+      });
+      updateState = {
+        ...updateState,
+        stage: result.ok ? 'installed' : 'failed',
+        code: result.code,
+        installed: result.installed,
+      };
+      if (!result.ok) {
+        // Stay alive so the banner can show the reason. The old code exited
+        // 1.5 s after starting the installer, so a silent abort looked like a
+        // successful update and the user was told nothing.
+        return json(res, 500, {
+          error: result.reason,
+          name: downloaded.name,
+          installDir,
+          code: result.code,
+          installed: result.installed,
+        });
+      }
+      json(res, 200, {
+        ok: true,
+        installing: true,
+        name: downloaded.name,
+        latest: info.latest,
+        installDir,
+        installed: result.installed,
+      });
+      // The new build is in place; exit so the shell restarts the engine.
       setTimeout(() => process.exit(0), 1500);
       return undefined;
     }
@@ -515,6 +530,7 @@ server.on('clientError', (err, socket) => {
 
 // Progress of the last /api/update download (see /api/update-status).
 let updateState = { stage: 'idle', downloaded: 0, total: 0, percent: 0 };
+
 
 // Scheduled scans: when the user sets an auto-scan interval, scan quietly in
 // the background on that schedule. Never overlaps a running scan or job.

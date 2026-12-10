@@ -48,7 +48,11 @@ Set-Location $Root
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
 $bundleRoot = Join-Path $Desktop 'src-tauri\target\release\bundle'
-$built = @(Get-ChildItem -Path $bundleRoot -Recurse -File -Include *.exe, *.msi -ErrorAction SilentlyContinue)
+# Only the bundle for this version: older builds stay in the bundle folder, and
+# copying them last overwrote the fresh installer with a stale one (found by
+# reading back the ProductVersion of dist\DriverRadar-*-setup.exe).
+$built = @(Get-ChildItem -Path $bundleRoot -Recurse -File -Include *.exe, *.msi -ErrorAction SilentlyContinue |
+  Where-Object { $_.BaseName -like "*_$Version``_*" -or $_.BaseName -like "*$Version*" })
 if (-not $built.Count) { throw "tauri build produced no installer under $bundleRoot" }
 
 foreach ($file in $built) {

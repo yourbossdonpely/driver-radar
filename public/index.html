@@ -25,8 +25,15 @@
     <div class="update-banner" id="updateBanner" role="status" hidden>
       <span class="offline-dot" aria-hidden="true"></span>
       <span class="offline-text" id="updateText">A new version is available.</span>
-      <button class="btn primary small" id="updateInstall">Download &amp; install</button>
-      <button class="btn ghost small" id="updateDismiss">Later</button>
+      <span class="update-notes" id="updateNotes" hidden></span>
+      <span class="update-actions">
+        <button class="btn primary small" id="updateInstall">Download &amp; install</button>
+        <button class="btn ghost small" id="updateDismiss">Later</button>
+      </span>
+      <span class="update-progress" id="updateProgress" hidden>
+        <span class="update-bar"><span id="updateBarFill"></span></span>
+        <span id="updateBarText">Downloading…</span>
+      </span>
     </div>
 
     <header class="topbar">
@@ -124,6 +131,16 @@
             </button>
           </div>
           <button class="btn ghost small" id="selectAll" hidden>Select all updates</button>
+          <button class="btn ghost small" id="ignoredBtn">Ignored <em id="ignoredCount">0</em></button>
+          <label class="backup-dest" style="white-space:nowrap;font-size:0.85rem;color:var(--muted-foreground);">
+            Auto-scan:
+            <select id="autoScanSelect" aria-label="Automatic scan interval" style="margin-left:6px;padding:2px 6px;font-size:0.85rem;">
+              <option value="0">Off</option>
+              <option value="6">Every 6 hours</option>
+              <option value="24">Daily</option>
+              <option value="168">Weekly</option>
+            </select>
+          </label>
           <button class="btn ghost small" id="restoreBtn">Restore from backup</button>
           <button class="btn ghost small" id="exportBtn">Export report</button>
           <label class="backup-dest" style="margin-left:12px;white-space:nowrap;font-size:0.85rem;color:var(--muted-foreground);">
@@ -232,6 +249,18 @@
         <div class="modal-actions">
           <button value="cancel" class="btn ghost">Cancel</button>
           <button value="ok" class="btn primary" id="confirmOk">Start</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="modal" id="ignoredDialog">
+      <form method="dialog" class="modal-card">
+        <p class="modal-kicker">Hidden updates</p>
+        <h3>Ignored drivers</h3>
+        <p class="modal-body">Updates you hid still exist. Undo the hide to see them in the list again.</p>
+        <ul class="modal-list" id="ignoredList"></ul>
+        <div class="modal-actions">
+          <button value="cancel" class="btn ghost">Close</button>
         </div>
       </form>
     </dialog>

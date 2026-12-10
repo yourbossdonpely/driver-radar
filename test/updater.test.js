@@ -54,4 +54,24 @@ assert.equal(updater.pickAsset([], 'win32', 'x64', true), null);
 // A release with no usable asset must not be offered as an update.
 assert.equal(updater.pickAsset([{ name: 'notes.txt' }], 'win32', 'x64', true), null);
 
+// Silent-install flags differ per installer kind (2.1.0): NSIS takes /S plus
+// an explicit /D= folder; the classic Setup.exe only understands --silent.
+assert.deepEqual(updater.installerArgs('DriverRadar_2.1.0_x64-setup.exe', 'C:\\App\\DriverRadar'), [
+  '/S',
+  '/D=C:\\App\\DriverRadar',
+]);
+assert.deepEqual(updater.installerArgs('DriverRadar_2.1.0_x64-setup.exe', null), ['/S']);
+assert.deepEqual(updater.installerArgs('DriverRadar-2.1.0-Setup.exe', 'C:\\App'), ['--silent']);
+assert.deepEqual(updater.installerArgs('DriverRadar-2.1.0.msi', null), ['/qn', '/norestart']);
+assert.equal(updater.isNsisAsset('DriverRadar_2.1.0_x64-setup.exe'), true);
+assert.equal(updater.isNsisAsset('DriverRadar-2.1.0-Setup.exe'), false);
+
+// Release-notes excerpt: plain, short, markdown-free.
+const excerpt = updater.notesExcerpt('# 2.1.0\n\n- **Faster** scans\n- Bug fixes');
+assert.ok(excerpt.length <= 280 && !excerpt.includes('#') && excerpt.includes('Faster'));
+assert.equal(updater.notesExcerpt(''), '');
+
+// GitHub token: env-only, never hardcoded.
+assert.equal(updater.githubToken(), process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '');
+
 console.log('updater: all checks passed');

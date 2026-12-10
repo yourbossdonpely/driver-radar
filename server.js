@@ -14,11 +14,12 @@ const ignored = require('./lib/ignored');
 const { DATA_DIR } = require('./lib/paths');
 const { checkAdmin, isAdminSync } = require('./lib/admin');
 const updater = require('./lib/updater');
+const appSettings = require('./lib/settings');
 
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 7788);
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const PLATFORM = process.platform;
 const IS_WINDOWS = PLATFORM === 'win32';
 
@@ -381,13 +382,35 @@ async function handleApi(req, res, url) {
     return json(res, 200, await updater.checkForUpdate(VERSION));
   }
 
+  // Download progress for POST /api/update, polled by the banner while the
+  // (large) installer file streams in. Reset at the start of each update.
+  if (req.method === 'GET' && pathname === '/api/update-status') {
+    return json(res, 200, { update: updateState });
+  }
+
+  // App settings (auto-scan interval). Stored in data/settings.json.
+  if (pathname === '/api/settings') {
+    if (req.method === 'GET') return json(res, 200, { settings: appSettings.getSettings() });
+    if (req.method === 'POST') {
+      const body = await readBody(req);
+      const next = appSettings.setSettings(body);
+      armAutoScan();
+      return json(res, 200, { settings: next });
+    }
+    return json(res, 405, { error: 'method not allowed' });
+  }
+
   // Download the update asset and install it, then restart.
   if (req.method === 'POST' && pathname === '/api/update') {
     const info = await updater.checkForUpdate(VERSION);
     if (!info.available) return json(res, 409, { error: 'No newer release is available.' });
     if (!info.asset) return json(res, 409, { error: 'This release has no asset for your platform.' });
     const updatesDir = path.join(DATA_DIR, 'updates');
-    const downloaded = await updater.downloadUpdate(info.asset, updatesDir);
+    updateState = { stage: 'downloading', name: info.asset.name, downloaded: 0, total: 0, percent: 0 };
+    const downloaded = await updater.downloadUpdate(info.asset, updatesDir, (p) => {
+      updateState = { ...updateState, ...p };
+    });
+    updateState = { ...updateState, stage: 'downloaded', verified: downloaded.verified };
     const isSetupExe = /setup\.exe$/i.test(downloaded.name);
     const isZip = /\.zip$/i.test(downloaded.name);
     if (!isSetupExe && !isZip) {
@@ -396,9 +419,29 @@ async function handleApi(req, res, url) {
       return json(res, 200, { ok: true, needsOpen: true, file: downloaded.file, name: downloaded.name });
     }
     if (isSetupExe) {
-      // NSIS silent update. The data folder (downloads, backups) is preserved
-      // by the installer. The user reopens DriverRadar when it finishes.
-      const child = spawn(downloaded.file, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true });
+      // Silent install. NSIS takes /S plus an explicit /D= folder: with the
+      // default folder it silently aborts on a fresh PC (seen in testing).
+      // Reuse the previous install folder when one is registered. The data
+      // folder (downloads, backups) is preserved by the installer. The user
+      // reopens DriverRadar when it finishes.
+      let installDir = process.env.LOCALAPPDATA
+        ? path.join(process.env.LOCALAPPDATA, 'DriverRadar')
+        : null;
+      try {
+        const { execFileSync } = require('node:child_process');
+        const reg = execFileSync(
+          'reg',
+          ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DriverRadar', '/v', 'InstallLocation'],
+          { encoding: 'utf8' },
+        );
+        const m = /InstallLocation\s+REG_SZ\s+"?([^"\r\n]+)"?/.exec(reg);
+        if (m && m[1].trim()) installDir = m[1].trim();
+      } catch {
+        /* no previous install — use the default folder */
+      }
+      const args = updater.installerArgs(downloaded.name, installDir);
+      updateState = { ...updateState, stage: 'installing' };
+      const child = spawn(downloaded.file, args, { detached: true, stdio: 'ignore', windowsHide: true });
       child.on('error', () => {});
       child.unref();
       json(res, 200, { ok: true, installing: true, name: downloaded.name, latest: info.latest });
@@ -470,6 +513,30 @@ server.on('clientError', (err, socket) => {
   else socket.destroy();
 });
 
+// Progress of the last /api/update download (see /api/update-status).
+let updateState = { stage: 'idle', downloaded: 0, total: 0, percent: 0 };
+
+// Scheduled scans: when the user sets an auto-scan interval, scan quietly in
+// the background on that schedule. Never overlaps a running scan or job.
+let autoScanTimer = null;
+function armAutoScan() {
+  if (autoScanTimer) {
+    clearTimeout(autoScanTimer);
+    autoScanTimer = null;
+  }
+  const hours = Number(appSettings.getSettings().autoScanHours) || 0;
+  if (!hours) return;
+  const ms = hours * 60 * 60 * 1000;
+  autoScanTimer = setTimeout(function tick() {
+    const s = scan.snapshot();
+    const busy = s.phase === 'scanning' || s.phase === 'matching' || jobs.listJobs().some((j) => j.status === 'running');
+    if (!busy) scan.scan().catch(() => {});
+    autoScanTimer = setTimeout(tick, ms);
+    autoScanTimer.unref?.();
+  }, ms);
+  autoScanTimer.unref?.();
+}
+
 function listen(attempt = 0) {
   server.once('error', (err) => {
     if (err.code === 'EADDRINUSE' && attempt < 24) {
@@ -482,6 +549,7 @@ function listen(attempt = 0) {
 
   server.listen(PORT, '127.0.0.1', async () => {
     await checkAdmin();
+    armAutoScan();
     const url = `http://127.0.0.1:${PORT}`;
     console.log(`\n  DriverRadar running at ${url}`);
     console.log(`  Administrator: ${isAdminSync() ? 'yes' : 'no (installations disabled)'}`);

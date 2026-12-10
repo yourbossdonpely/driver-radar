@@ -1642,13 +1642,80 @@ body.scanning .orb-glow {
 .update-banner {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   margin: 12px 20px 0;
   padding: 10px 14px;
   border: 1px solid rgba(75, 227, 176, 0.4);
   border-radius: 10px;
   background: rgba(75, 227, 176, 0.08);
   font-size: 13px;
+}
+
+.update-notes {
+  flex-basis: 100%;
+  color: var(--muted-foreground, #9fb3c8);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.update-actions {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.update-progress {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.update-progress[hidden] {
+  display: none;
+}
+
+.update-bar {
+  flex: 1;
+  min-width: 120px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.update-bar > span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: #4be3b0;
+  transition: width 0.3s linear;
+}
+
+/* Keyboard users: show where focus is. Buttons already get a mouse hover. */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid #4be3b0;
+  outline-offset: 2px;
+}
+
+/* Small screens: stack the toolbar instead of squeezing it. */
+@media (max-width: 760px) {
+  .update-banner {
+    margin: 10px 12px 0;
+  }
+  .toolbar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .toolbar-left {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
 }
 
 .offline-banner {

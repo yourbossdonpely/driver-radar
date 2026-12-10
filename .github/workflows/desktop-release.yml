@@ -92,6 +92,37 @@ jobs:
         shell: bash
         run: npx tauri build --bundles ${{ matrix.bundles }}
 
+      # Smoke-check the bundle without a display: the AppImage must unpack
+      # and contain the app binary; the DMG must mount and contain the .app.
+      # This catches a broken bundle before it reaches users.
+      - name: Smoke-check the Linux bundle
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          appimage=$(find desktop/src-tauri/target/release/bundle -name '*.AppImage' | head -1)
+          if [ -z "$appimage" ]; then echo "::error::No AppImage found."; exit 1; fi
+          chmod +x "$appimage"
+          ./"$appimage" --appimage-extract > /dev/null 2>&1 || true
+          if ! find squashfs-root -name 'driver-radar-desktop' -o -name 'DriverRadar' | grep -q .; then
+            echo "::error::AppImage does not contain the app binary."
+            exit 1
+          fi
+          echo "AppImage OK"
+
+      - name: Smoke-check the macOS bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          dmg=$(find desktop/src-tauri/target/release/bundle -name '*.dmg' | head -1)
+          if [ -z "$dmg" ]; then echo "::error::No DMG found."; exit 1; fi
+          mount=$(hdiutil attach "$dmg" -nobrowse -readonly | awk '{print $3}' | tail -1)
+          trap 'hdiutil detach "$mount" || true' EXIT
+          if ! find "$mount" -maxdepth 2 -name '*.app' | grep -q .; then
+            echo "::error::DMG does not contain an .app bundle."
+            exit 1
+          fi
+          echo "DMG OK"
+
       # gh is preinstalled on the runner, and uploading directly keeps the asset
       # name exactly what the bundler produced instead of letting a wrapper
       # rebuild the project.

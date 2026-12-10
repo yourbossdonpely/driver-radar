@@ -1213,19 +1213,111 @@
     });
 
     $('#updateInstall').addEventListener('click', async () => {
-      toast('Downloading the update…');
+      const progress = $('#updateProgress');
+      const fill = $('#updateBarFill');
+      const label = $('#updateBarText');
+      progress.hidden = false;
+      label.textContent = 'Downloading…';
+      fill.style.width = '0%';
+      const poll = setInterval(async () => {
+        try {
+          const data = await api('/api/update-status');
+          const u = data?.update;
+          if (!u) return;
+          if (u.stage === 'downloading') {
+            fill.style.width = `${u.percent || 0}%`;
+            label.textContent = `Downloading… ${u.percent || 0}%`;
+          } else if (u.stage === 'downloaded') {
+            fill.style.width = '100%';
+            label.textContent = u.verified ? 'Download verified. Installing…' : 'Installing…';
+          }
+        } catch {
+          /* server may be restarting — keep the last shown state */
+        }
+      }, 400);
       try {
         const res = await api('/api/update', { method: 'POST', body: {} });
+        clearInterval(poll);
         if (res.needsOpen) toast(`Downloaded ${res.name}. Open it to finish the update.`, 'good');
         else if (res.installing) toast('Installing… the app will restart when it finishes.', 'good');
         else if (res.restarting) toast('Update installed. Restarting…', 'good');
       } catch (err) {
+        clearInterval(poll);
+        progress.hidden = true;
         toast(err.message || 'Could not install the update.', 'bad');
       }
     });
 
     $('#updateDismiss').addEventListener('click', () => {
+      // Snooze for 7 days instead of until restart, so "Later" means later.
+      try {
+        localStorage.setItem('dr-update-snooze-until', String(Date.now() + 7 * 24 * 60 * 60 * 1000));
+      } catch {
+        /* private mode — it will ask again next visit */
+      }
       $('#updateBanner').hidden = true;
+    });
+
+    // Roll back one driver to its backed-up version.
+    document.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-rollback]');
+      if (!btn) return;
+      event.stopPropagation();
+      const candidate = app.rollbacks?.[btn.dataset.rollback];
+      if (!candidate) return;
+      toast(`Rolling back to ${candidate.version}…`);
+      api('/api/rollback', {
+        method: 'POST',
+        body: { dir: candidate.dir, name: candidate.name, version: candidate.version, rowId: btn.dataset.rollback },
+      })
+        .then((res) => {
+          const job = res?.job;
+          if (job) {
+            toast('Rollback started. Watch the job panel.', 'good');
+            renderJob(job);
+          } else toast('Rollback started.', 'good');
+        })
+        .catch((err) => toast(err.message || 'Could not roll back.', 'bad'));
+    });
+
+    // Ignored drivers: list them all and undo hides from one place.
+    const ignoredDialog = $('#ignoredDialog');
+    const openIgnored = async () => {
+      const list = $('#ignoredList');
+      list.innerHTML = '<li>Loading…</li>';
+      try {
+        const data = await api('/api/ignored');
+        const ids = data?.ignored || [];
+        $('#ignoredCount').textContent = String(ids.length);
+        if (!ids.length) {
+          list.innerHTML = '<li>Nothing hidden. Use Ignore on an update to hide it here.</li>';
+        } else {
+          list.innerHTML = ids
+            .map((id) => `<li><span>${esc(id)}</span> <button class="btn ghost small" data-unignore="${esc(id)}">Show again</button></li>`)
+            .join('');
+        }
+      } catch {
+        list.innerHTML = '<li>Could not load the ignored list.</li>';
+      }
+      ignoredDialog.showModal();
+    };
+    $('#ignoredBtn').addEventListener('click', openIgnored);
+
+    // Auto-scan interval.
+    api('/api/settings')
+      .then((data) => {
+        const sel = $('#autoScanSelect');
+        const hours = String(data?.settings?.autoScanHours ?? 0);
+        if (sel && [...sel.options].some((o) => o.value === hours)) sel.value = hours;
+      })
+      .catch(() => {});
+    $('#autoScanSelect').addEventListener('change', async (event) => {
+      try {
+        await api('/api/settings', { method: 'POST', body: { autoScanHours: Number(event.target.value) } });
+        toast(Number(event.target.value) ? 'Automatic scans scheduled.' : 'Automatic scans off.', 'good');
+      } catch {
+        toast('Could not save the setting.', 'bad');
+      }
     });
 
     $('#jobClose').addEventListener('click', () => {
@@ -1343,13 +1435,29 @@
         const input = $('#backupDest');
         if (input && d.path) input.value = d.path;
       });
-      // Self-update (2.0.0): ask GitHub whether this build is current.
+      // Self-update: ask GitHub whether this build is current. Respect a
+      // 7-day snooze from "Later", and show what changed (release notes).
       api('/api/update-check').then((info) => {
         const banner = $('#updateBanner');
-        if (info?.available && banner) {
+        let snoozed = false;
+        try {
+          snoozed = Date.now() < Number(localStorage.getItem('dr-update-snooze-until') || 0);
+        } catch {
+          snoozed = false;
+        }
+        if (info?.available && banner && !snoozed) {
           $('#updateText').textContent =
             `DriverRadar ${info.current} → ${info.latest} is available` +
             (info.asset ? ` (${info.asset.name}).` : '.');
+          const notes = $('#updateNotes');
+          if (notes) {
+            if (info.notes) {
+              notes.textContent = info.notes;
+              notes.hidden = false;
+            } else {
+              notes.hidden = true;
+            }
+          }
           banner.hidden = false;
         }
       }).catch(() => {});

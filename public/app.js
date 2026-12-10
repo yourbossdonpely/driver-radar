@@ -1213,6 +1213,13 @@
     });
 
     $('#updateInstall').addEventListener('click', async () => {
+      // "Check again" after a failed check: run the check, do not install.
+      if ($('#updateInstall').dataset.mode === 'recheck') {
+        $('#updateInstall').dataset.mode = 'install';
+        $('#updateText').textContent = 'Checking for a new version…';
+        if (typeof app.recheckUpdate === 'function') await app.recheckUpdate();
+        return;
+      }
       const progress = $('#updateProgress');
       const fill = $('#updateBarFill');
       const label = $('#updateBarText');
@@ -1437,29 +1444,65 @@
       });
       // Self-update: ask GitHub whether this build is current. Respect a
       // 7-day snooze from "Later", and show what changed (release notes).
-      api('/api/update-check').then((info) => {
+      // When the check itself fails (GitHub busy or rate limiting this
+      // network), say so instead of hiding the banner — otherwise the app
+      // looks up to date when it never asked.
+      const showUpdateCheck = (info) => {
         const banner = $('#updateBanner');
+        if (!banner) return;
+        const notes = $('#updateNotes');
+        const install = $('#updateInstall');
+        const dismiss = $('#updateDismiss');
         let snoozed = false;
         try {
           snoozed = Date.now() < Number(localStorage.getItem('dr-update-snooze-until') || 0);
         } catch {
           snoozed = false;
         }
-        if (info?.available && banner && !snoozed) {
+
+        if (info?.available) {
+          if (snoozed) return;
           $('#updateText').textContent =
             `DriverRadar ${info.current} → ${info.latest} is available` +
             (info.asset ? ` (${info.asset.name}).` : '.');
-          const notes = $('#updateNotes');
           if (notes) {
-            if (info.notes) {
-              notes.textContent = info.notes;
-              notes.hidden = false;
-            } else {
-              notes.hidden = true;
-            }
+            notes.textContent = info.notes || (info.stale ? 'Showing the last check result.' : '');
+            notes.hidden = !notes.textContent;
           }
+          if (install) {
+            install.hidden = false;
+            install.textContent = 'Download & install';
+            install.dataset.mode = 'install';
+          }
+          if (dismiss) dismiss.textContent = 'Later';
+          banner.hidden = false;
+          return;
+        }
+
+        if (info?.checkFailed) {
+          $('#updateText').textContent = `Could not check for a new version. ${info.reason || ''}`.trim();
+          if (notes) {
+            notes.textContent = 'The app is not known to be up to date — the check did not run.';
+            notes.hidden = false;
+          }
+          if (install) {
+            install.hidden = false;
+            install.textContent = 'Check again';
+            install.dataset.mode = 'recheck';
+          }
+          if (dismiss) dismiss.textContent = 'Dismiss';
           banner.hidden = false;
         }
-      }).catch(() => {});
+      };
+
+      const runUpdateCheck = () =>
+        api('/api/update-check')
+          .then(showUpdateCheck)
+          .catch((err) =>
+            showUpdateCheck({ checkFailed: true, reason: err?.message || 'The local server did not answer.' }),
+          );
+
+      runUpdateCheck();
+      app.recheckUpdate = runUpdateCheck;
     });
 })();

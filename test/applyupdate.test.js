@@ -102,6 +102,15 @@ async function main() {
   assert.ok(/mkdirSync\(installDir/.test(helperSrc), 'the helper creates the folder');
   assert.ok(/\/S \/D=\$\{dir\}/.test(helperSrc), 'the helper passes /S with an explicit /D=');
 
+  // 8. The flag matches the installer kind: the server computes installerArgs
+  //    and hands them to the helper; the classic wizard never reaches the
+  //    silent path; and the helper uses fallback args verbatim (no /D= glued
+  //    onto --silent, which the classic Setup.exe would ignore anyway).
+  assert.ok(/installerArgs:\s*args/.test(serverSrc), 'the server passes the computed installer flags to the helper');
+  assert.ok(/isClassicSetup/.test(serverSrc), 'the server keeps the classic Setup.exe out of the silent path');
+  assert.ok(/isNsisAsset\(downloaded\.name\)/.test(serverSrc), 'the silent path is gated on the NSIS asset');
+  assert.ok(!/\$\{fallbackArgs\} \/D=/.test(helperSrc), 'the helper never appends /D= to explicit installer flags');
+
   fs.rmSync(work, { recursive: true, force: true });
   console.log('applyupdate: helper result + fresh-install checks passed');
 }

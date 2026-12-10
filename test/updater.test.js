@@ -54,6 +54,15 @@ assert.equal(updater.pickAsset([], 'win32', 'x64', true), null);
 // A release with no usable asset must not be offered as an update.
 assert.equal(updater.pickAsset([{ name: 'notes.txt' }], 'win32', 'x64', true), null);
 
+// The classic Setup.exe wizard must never be picked for a silent desktop
+// update: it ignores /S (only --silent works) and installs to its own folder.
+// With only the classic asset present the answer is null, not the wizard.
+assert.equal(
+  updater.pickAsset([{ name: 'DriverRadar-2.1.0-Setup.exe' }], 'win32', 'x64', true),
+  null,
+  'classic Setup.exe is not a silent-update asset',
+);
+
 // Silent-install flags differ per installer kind (2.1.0): NSIS takes /S plus
 // an explicit /D= folder; the classic Setup.exe only understands --silent.
 assert.deepEqual(updater.installerArgs('DriverRadar_2.1.0_x64-setup.exe', 'C:\\App\\DriverRadar'), [

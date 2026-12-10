@@ -77,7 +77,10 @@ function isAlive(pid) {
 
 /** Version written into the installed exe, or null when it cannot be read. */
 function appVersion(dir) {
-  const exe = path.join(dir, 'driver-radar-desktop.exe');
+  // NSIS build: driver-radar-desktop.exe. Classic Setup.exe: DriverRadar.exe
+  // (its launcher carries the same product version).
+  const desktopExe = path.join(dir, 'driver-radar-desktop.exe');
+  const exe = fs.existsSync(desktopExe) ? desktopExe : path.join(dir, 'DriverRadar.exe');
   if (!fs.existsSync(exe)) return null;
   try {
     const out = execFileSync(
@@ -99,15 +102,20 @@ function appVersion(dir) {
 }
 
 /**
- * Run the installer with /S and /D=<folder>. The command goes through cmd.exe
- * with a verbatim command line, because Node would quote a /D value that holds
+ * Run the installer silently. The command goes through cmd.exe with a
+ * verbatim command line, because Node would quote a /D value that holds
  * spaces and NSIS then reads the folder wrong.
+ *
+ * Default (NSIS): /S with an explicit /D=<folder>, so a fresh PC with no
+ * previous install works. When the caller passes --fallback-args those are
+ * the exact flags for the installer kind it chose (computed by
+ * updater.installerArgs) and are used verbatim — never append /D= to them:
+ * the classic Setup.exe ignores /D=, installs to its own default folder and
+ * only understands --silent.
  */
 function runInstaller(installer, dir, fallbackArgs) {
   return new Promise((resolve) => {
-    const line = fallbackArgs
-      ? `"${installer}" ${fallbackArgs} /D=${dir}`
-      : `"${installer}" /S /D=${dir}`;
+    const line = fallbackArgs ? `"${installer}" ${fallbackArgs}` : `"${installer}" /S /D=${dir}`;
     let child;
     try {
       child = spawn('cmd.exe', ['/c', line], {

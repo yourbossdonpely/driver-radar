@@ -88,6 +88,9 @@ function printRows(rows, onlyUpdates) {
       items: updates.map((r) => ({
         rowId: r.id,
         name: r.name,
+        // Without the hardware ID the install-time SUBSYS gate in jobs.js is
+        // skipped and another board maker's package can stage for nothing.
+        hardwareId: r.hardwareId,
         instanceId: r.instanceId,
         version: r.latest.version,
         source: r.latest.source,

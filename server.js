@@ -20,7 +20,7 @@ const appSettings = require('./lib/settings');
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 7788);
-const VERSION = '2.1.2';
+const VERSION = '2.1.3';
 const PLATFORM = process.platform;
 const IS_WINDOWS = PLATFORM === 'win32';
 
@@ -422,7 +422,12 @@ async function handleApi(req, res, url) {
     updateState = { ...updateState, stage: 'downloaded', verified: downloaded.verified };
     const isSetupExe = /setup\.exe$/i.test(downloaded.name);
     const isZip = /\.zip$/i.test(downloaded.name);
-    if (!isSetupExe && !isZip) {
+    // The classic Setup.exe wizard only understands --silent and installs to
+    // its own default folder; the silent helper drives NSIS flags (/S /D=).
+    // Never run the classic wizard through the silent path (its /S was
+    // ignored and the wizard would hang the update) — hand it to the user.
+    const isClassicSetup = isSetupExe && !updater.isNsisAsset(downloaded.name);
+    if ((!isSetupExe && !isZip) || isClassicSetup) {
       // DMG / AppImage / DEB / MSI: downloaded to the updates folder for the
       // user to open. Nothing on macOS/Linux can be silently installed.
       return json(res, 200, { ok: true, needsOpen: true, file: downloaded.file, name: downloaded.name });
@@ -441,6 +446,10 @@ async function handleApi(req, res, url) {
       selfupdate.applyUpdateInBackground({
         installer: downloaded.file,
         installDir,
+        // The flag the chosen installer actually understands. Only the NSIS
+        // asset reaches this helper (see isClassicSetup above), so this is
+        // /S with an explicit /D= folder for a fresh PC with no prior install.
+        installerArgs: args,
         expectVersion: info.latest,
         launchExe,
         dataDir: DATA_DIR,

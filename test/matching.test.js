@@ -35,7 +35,9 @@ async function main() {
   assert.equal(both.length, 1, 'Dell package still rejected when MSI package present');
   assert.ok(both[0].endsWith('msi.inf'), 'matched file is the MSI one');
 
-  // A chip-only INF (no SUBSYS at all) must not match a device that has one.
+  // A generic INF (full ID with no SUBSYS segment at all) binds through
+  // Windows compatible IDs on any board with this chip — Intel ships these.
+  // It must be accepted, but ranked below the exact-SUBSYS INF.
   fs.writeFileSync(
     path.join(root, 'chipteardown.inf'),
     '[Manufacturer]\r\n%X% = X, NTamd64, VEN_10EC&DEV_0274\r\n' +
@@ -43,8 +45,22 @@ async function main() {
       '[Install]\r\nDriverVer = 01/01/2024,6.0.10000.0\r\nProvider = Realtek\r\n',
   );
   const withChipOnly = await infsMatching(root, deviceHwid);
-  assert.equal(withChipOnly.length, 1, 'chip-only INF is not enough when the device has a SUBSYS');
-  assert.ok(withChipOnly[0].endsWith('msi.inf'));
+  assert.equal(withChipOnly.length, 2, 'generic INF matches alongside the exact one');
+  assert.ok(withChipOnly[0].endsWith('msi.inf'), 'exact SUBSYS INF ranks first');
+  assert.ok(withChipOnly[1].endsWith('chipteardown.inf'), 'generic INF is the fallback');
+  assert.equal(
+    infMatchLevel(
+      'INTELAUDIO\\FUNC_01&VEN_10EC&DEV_0274\r\n',
+      deviceHwid,
+    ),
+    'generic',
+    'a complete ID without SUBSYS is a generic (compatible-ID) match',
+  );
+  assert.equal(
+    hwid.matchesDevice('INTELAUDIO\\FUNC_01&VEN_10EC&DEV_0274\r\n', deviceHwid),
+    true,
+    'generic INF can bind to a subsystem-pinned device',
+  );
 
   // Matching levels, including revision noise and case differences.
   assert.equal(infMatchLevel(dellInf, deviceHwid), 'chip', 'Dell INF is chip-level only');
@@ -135,6 +151,24 @@ async function main() {
     assert.ok(dellOnly.dev3, 'the same backup is offered to the Dell device');
     assert.equal(dellOnly.dev3.version, '6.0.9000.1');
     fs.rmSync(dellDir, { recursive: true, force: true });
+
+    // One snapshot exports every stored version of a driver (Intel Bluetooth
+    // 24.70.0.4 and 24.50.1.3 side by side in the 2.1.3 E2E backup). The
+    // rollback target is the newest version below what is installed, not
+    // whichever folder readdir returns first.
+    for (const [folder, ver] of [['ibt_a', '24.50.1.3'], ['ibt_b', '24.70.0.4']]) {
+      const btDir = path.join(snap, folder);
+      fs.mkdirSync(btDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(btDir, 'ibtusb.inf'),
+        '[Manufacturer]\r\n%X% = X, NTamd64, USB\\VID_8087&PID_0036\r\n' +
+          `[Install]\r\nDriverVer = 01/01/2025,${ver}\r\nProvider = Intel\r\n`,
+      );
+    }
+    const btRollback = await backup.findRollbacks([
+      { id: 'bt', name: 'Intel Wireless Bluetooth', hardwareId: 'USB\\VID_8087&PID_0036&REV_0000', version: '24.90.0.3' },
+    ]);
+    assert.equal(btRollback.bt.version, '24.70.0.4', 'rollback picks the newest version below installed');
   } finally {
     if (savedDest === null) {
       try { fs.unlinkSync(destFile); } catch { /* already gone */ }

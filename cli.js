@@ -88,6 +88,7 @@ function printRows(rows, onlyUpdates) {
       items: updates.map((r) => ({
         rowId: r.id,
         name: r.name,
+        instanceId: r.instanceId,
         version: r.latest.version,
         source: r.latest.source,
         kind: r.latest.downloadKind,

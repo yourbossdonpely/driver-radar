@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { infsMatching, infMatchLevel, normHwid } = require('../lib/installer');
+const hwid = require('../lib/hwid');
 const backup = require('../lib/backup');
 
 async function main() {
@@ -76,7 +77,13 @@ async function main() {
 
   fs.rmSync(root, { recursive: true, force: true });
 
-  // --- findRollbacks: extension INFs never win ---
+  // --- shared rule: the same answer from every code path ---
+  assert.equal(hwid.matchesDevice(dellInf, deviceHwid), false, 'hwid: Dell INF cannot bind to MSI');
+  assert.equal(hwid.matchesDevice(msiInf, deviceHwid), true, 'hwid: MSI INF binds');
+  assert.equal(hwid.matchesDevice('VEN_8086&DEV_1234', 'PCI\\VEN_8086&DEV_1234&SUBSYS_10280A0B'), false, 'hwid: chip only is refused');
+  assert.equal(hwid.matchesDevice('PCI\\VEN_8086&DEV_1234', 'PCI\\VEN_8086&DEV_1234'), true, 'hwid: no SUBSYS means chip pair is enough');
+
+  // --- findRollbacks: only packages that can bind to the device ---
   const destFile = path.join(__dirname, '..', 'data', 'backup-destination.json');
   const savedDest = fs.existsSync(destFile) ? fs.readFileSync(destFile, 'utf8') : null;
   const savedDir = backup.getBackupDir();
@@ -107,6 +114,27 @@ async function main() {
     assert.ok(candidate, 'a rollback candidate exists');
     assert.equal(candidate.version, '6.0.10001.1', 'old Realtek driver wins over the extension INF');
     assert.ok(candidate.infPath.endsWith('realtek.inf'), 'candidate is the Realtek INF');
+
+    // A backup from another PC maker's board must never be offered.
+    const dellDir = path.join(snap, 'rtkvhd64dell.inf_amd64_ccc');
+    fs.mkdirSync(dellDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dellDir, 'rtkvhd64dell.inf'),
+      '[Manufacturer]\r\n%X% = X, NTamd64, INTELAUDIO\\FUNC_01&VEN_10EC&DEV_0274&SUBSYS_10280738\r\n' +
+        '[X]\r\n%Codec% = Install, INTELAUDIO\\FUNC_01&VEN_10EC&DEV_0274&SUBSYS_10280738\r\n' +
+        '[Install]\r\nDriverVer = 01/01/2024,6.0.9000.1\r\nProvider = Realtek\r\n',
+    );
+    const msiOnly = await backup.findRollbacks([
+      { id: 'dev2', name: 'Realtek(R) Audio', hardwareId: 'INTELAUDIO\\FUNC_01&VEN_10EC&DEV_0274&SUBSYS_14621474', version: '6.0.10016.1' },
+    ]);
+    assert.equal(msiOnly.dev2.version, '6.0.10001.1', 'Dell backup is not chosen for an MSI device');
+
+    const dellOnly = await backup.findRollbacks([
+      { id: 'dev3', name: 'Realtek(R) Audio', hardwareId: 'INTELAUDIO\\FUNC_01&VEN_10EC&DEV_0274&SUBSYS_10280738', version: '9.9.9.9' },
+    ]);
+    assert.ok(dellOnly.dev3, 'the same backup is offered to the Dell device');
+    assert.equal(dellOnly.dev3.version, '6.0.9000.1');
+    fs.rmSync(dellDir, { recursive: true, force: true });
   } finally {
     if (savedDest === null) {
       try { fs.unlinkSync(destFile); } catch { /* already gone */ }
@@ -116,6 +144,15 @@ async function main() {
     backup.setBackupDir(savedDir);
     fs.rmSync(snapRoot, { recursive: true, force: true });
   }
+
+  // --- one shared rule, used by every path ---
+  const backupSrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'backup.js'), 'utf8');
+  assert.ok(/require\('\.\/hwid'\)/.test(backupSrc), 'rollback uses the shared hardware-ID rule');
+  assert.ok(/matchesDevice\(/.test(backupSrc), 'rollback asks whether the package can bind');
+  const jobsSrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'jobs.js'), 'utf8');
+  assert.ok(/packageMatchesDevice\(/.test(jobsSrc), 'vendor packages are checked before they run');
+  assert.ok(/deviceDriverVersion\(/.test(jobsSrc), 'the device is checked after install');
+  assert.ok(/cannot bind to this device/.test(jobsSrc), 'a package that does not bind is reported');
 
   console.log('matching: inf + rollback checks passed');
 }

@@ -231,6 +231,7 @@ async function handleApi(req, res, url) {
         rowId: row.id,
         name: row.name,
         hardwareId: row.hardwareId,
+        instanceId: row.instanceId,
         version: row.latest.version,
         source: row.latest.source,
         kind: row.latest.downloadKind,

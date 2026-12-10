@@ -13,18 +13,8 @@ const { execFileSync } = require('node:child_process');
 const selfupdate = require('../lib/selfupdate');
 const updater = require('../lib/updater');
 
-function writeFakeApp(dir, version) {
-  fs.mkdirSync(dir, { recursive: true });
-  const exe = path.join(dir, 'driver-radar-desktop.exe');
-  // A real PE is not needed: the helper reads ProductVersion through
-  // PowerShell, so use a copy of a system exe and accept a null version.
-  fs.copyFileSync(process.env.WINDIR ? path.join(process.env.WINDIR, 'System32', 'cmd.exe') : 'cmd.exe', exe);
-  return { dir, exe, version };
-}
-
 async function main() {
-  const isWin = process.platform === 'win32';
-  if (!isWin) {
+  if (process.platform !== 'win32') {
     console.log('applyupdate: skipped (Windows-only)');
     return;
   }
@@ -33,56 +23,42 @@ async function main() {
   const dataDir = path.join(work, 'data');
   const installDir = path.join(work, 'fresh', 'DriverRadar');
   const resultFile = selfupdate.updateResultFile(dataDir);
-  const script = path.join(__dirname, '..', 'scripts', 'apply-update.ps1');
+  const helper = path.join(__dirname, '..', 'scripts', 'apply-update.js');
 
-  // 1. A real PE exe gives a null version; the helper must still write a result.
-  const fake = writeFakeApp(path.join(work, 'fakeapp'), '2.1.2');
-
-  const runHelper = (installer, expectVersion, fallbackArgs = '') =>
+  const runHelper = (installer, expectVersion, ...extra) =>
     execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        script,
-        '-Installer',
-        installer,
-        '-InstallDir',
-        installDir,
-        '-ResultFile',
-        resultFile,
-        '-WaitPid',
-        '0',
-        ...(expectVersion ? ['-ExpectVersion', expectVersion] : []),
-        ...(fallbackArgs ? ['-FallbackArgs', fallbackArgs] : []),
-      ],
+      process.execPath,
+      [helper, '--installer', installer, '--install-dir', installDir, '--result-file', resultFile, '--wait-pid', '0', ...(expectVersion ? ['--expect-version', expectVersion] : []), ...extra],
       { encoding: 'utf8', timeout: 180000 },
     );
 
-  // A "installer" that fails: cmd.exe is not an installer, it exits at once.
+  // 1. A missing installer is a failure with a reason, not a silent exit.
   runHelper(path.join(work, 'does-not-exist.exe'), '2.1.2');
   let result = selfupdate.readUpdateResult(dataDir);
-  assert.ok(result, 'helper wrote a result file');
+  assert.ok(result, 'the helper wrote a result file');
   assert.equal(result.ok, false, 'a missing installer is a failure');
-  assert.ok(typeof result.code === 'number', 'the exit code is recorded');
-  assert.ok(result.detail && result.detail.length > 10, 'the reason is a sentence');
+  assert.match(result.detail, /not found/);
 
-  // 2. A runner that succeeds but leaves the wrong version is a failure, and
-  // the target folder is created first so a fresh PC never depends on NSIS
-  // making it.
-  const runner = path.join(work, 'runner.exe');
-  fs.copyFileSync(path.join(process.env.WINDIR, 'System32', 'cmd.exe'), runner);
-  // cmd.exe with /c exit 0 returns 0 and installs nothing.
-  runHelper(runner, '2.1.2', '/c exit 0');
+  // 2. Installer exits non-zero: failure, and the exit code is kept.
+  const failing = path.join(work, 'failing.cmd');
+  fs.writeFileSync(failing, '@echo off\r\nexit /b 3\r\n');
+  runHelper(failing, '2.1.2');
+  result = selfupdate.readUpdateResult(dataDir);
+  assert.equal(result.ok, false, 'a non-zero installer exit is a failure');
+  assert.ok(result.code !== 0, `exit code recorded (${result.code})`);
+  assert.match(result.detail, /exited with code|Nothing was changed/);
+
+  // 3. Installer exits 0 but the folder has no app: failure, not success.
+  const noop = path.join(work, 'noop.cmd');
+  fs.writeFileSync(noop, '@echo off\r\nexit /b 0\r\n');
+  runHelper(noop, '2.1.2');
+  // The target folder is created first, so a fresh PC never depends on NSIS.
   assert.ok(fs.existsSync(installDir), 'the target folder is created on a fresh PC');
   result = selfupdate.readUpdateResult(dataDir);
-  assert.equal(result.ok, false, 'exit code 0 with the wrong version is not success');
-  assert.match(result.detail, /instead of 2\.1\.2|exited with code/);
+  assert.equal(result.ok, false, 'exit 0 with the wrong version is not success');
+  assert.match(result.detail, /instead of 2\.1\.2/);
 
-  // 3. A result that matches is a success, and only recent results are shown.
+  // 4. A recorded success is reported, an old result is not.
   selfupdate.writeUpdateResult(dataDir, { ok: true, code: 0, installed: '2.1.2' });
   const fresh = selfupdate.readUpdateResult(dataDir);
   assert.equal(fresh.ok, true);
@@ -95,37 +71,36 @@ async function main() {
   });
   assert.equal(selfupdate.isRecentResult(selfupdate.readUpdateResult(dataDir)), false, 'an old result is not reported');
 
-  // 4. The helper is started with the facts it needs, and the app keeps a
-  //    pending state so a stalled install is visible.
-  const before = process.pid;
-  selfupdate.applyUpdateInBackground({
+  // 5. Starting the helper leaves a visible pending state, and it is a real
+  //    child process that outlives this one.
+  const started = selfupdate.applyUpdateInBackground({
     installer: path.join(work, 'nope.exe'),
     installDir,
     expectVersion: '2.1.2',
     dataDir,
-    pid: before,
+    pid: process.pid,
   });
+  assert.equal(started.started, true);
   const pending = selfupdate.readUpdateResult(dataDir);
   assert.equal(pending.pending, true, 'a pending state is written at the start');
   assert.equal(pending.installDir, installDir);
 
-  // 5. The installer command line always pins the folder: /D= is last and the
-  //    default folder is never relied on.
+  // 6. The installer command line always pins the folder: /S and /D= last.
   const args = updater.installerArgs('DriverRadar_2.1.2_x64-setup.exe', installDir);
   assert.equal(args[0], '/S');
   assert.equal(args[args.length - 1], `/D=${installDir}`);
 
-  // 6. The server emits the result for the UI, and the banner code shows it.
+  // 7. The server reads the stored result, and the banner shows it.
   const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   assert.ok(/readUpdateResult\(/.test(serverSrc), 'the server reads the stored result');
   assert.ok(/applyUpdateInBackground\(/.test(serverSrc), 'the installer runs in a helper');
   const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
   assert.ok(/lastUpdate/.test(appSrc), 'the banner shows the stored result');
   assert.ok(/The last update failed/.test(appSrc), 'a failed update is shown');
-  const helperSrc = fs.readFileSync(script, 'utf8');
-  assert.ok(/Stop-Process/.test(helperSrc), 'the helper closes the running app first');
-  assert.ok(/New-Item -ItemType Directory/.test(helperSrc), 'the helper creates the folder');
-  assert.ok(/\/S \/D=/.test(helperSrc), 'the helper passes /S with an explicit /D=');
+  const helperSrc = fs.readFileSync(helper, 'utf8');
+  assert.ok(/taskkill/.test(helperSrc), 'the helper closes the running app first');
+  assert.ok(/mkdirSync\(installDir/.test(helperSrc), 'the helper creates the folder');
+  assert.ok(/\/S \/D=\$\{dir\}/.test(helperSrc), 'the helper passes /S with an explicit /D=');
 
   fs.rmSync(work, { recursive: true, force: true });
   console.log('applyupdate: helper result + fresh-install checks passed');

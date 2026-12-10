@@ -145,6 +145,20 @@ downloads and driver backups are preserved) and the portable ZIP unpacks over it
 restarts the engine. macOS/Linux builds download the matching installer for you to open, since
 nothing on those platforms can be silently installed.
 
+How the silent desktop update works (2.1.3+): the download is handed to a small helper
+process (`scripts/apply-update.js`) and the app exits, because the NSIS installer refuses a
+silent install while the app is open. The helper waits for the app to close, creates the
+install folder if needed, runs the installer silently with an explicit install folder
+(`/S /D=<folder>`, so a fresh PC with no previous install works), checks the version that
+actually landed, records the outcome in `data/updates/last-update.json`, and relaunches the
+app — the banner then reports success or the failure reason instead of the app just
+disappearing. The classic `Setup.exe` wizard is never driven silently (it only understands
+`--silent` and installs to its own folder); if it is ever the downloaded asset, it is handed
+to you to run. GitHub's unauthenticated API quota is small per IP address: if the check is
+rate-limited it falls back to the release page, then to the last good answer, and otherwise
+the banner says the check could not run (`checkFailed` + reason) rather than looking "up to
+date". Set `GITHUB_TOKEN` or `GH_TOKEN` in the environment to raise that quota.
+
 ### First run on a clean PC
 
 A brand-new Windows install has no Node.js, so there is nothing that can run the app yet.
@@ -202,7 +216,10 @@ machine without it. The repository has no dependencies, so there is no `npm inst
    Dismissed updates are remembered and can be restored from the row detail.
 6. If a package fails, the job panel offers **Retry N failed** for just those items.
 7. **Restore from backup** in the toolbar lists earlier snapshots and reinstalls one,
-   which is the rollback path if an update goes wrong.
+   which is the rollback path if an update goes wrong. Per-device rollback candidates must
+   be able to bind to that device (same full hardware ID rule as installs): extension INFs
+   that merely mention the device are ignored, another board maker's package is never
+   offered, and within one snapshot the newest version below the installed one is chosen.
 8. **Export report** downloads a CSV of every scanned device (name, class, provider,
    versions, state, hardware ID). Useful for IT inventory.
 9. **Backup to:** lets you change where `pnputil /export-driver` writes snapshots —
@@ -236,7 +253,7 @@ node cli.js install     :: download + install all available updates (admin)
 | POST | `/api/open` | Open the downloads folder |
 | POST | `/api/elevate` | Restart the server elevated |
 | GET | `/api/health` | Liveness + admin flag |
-| GET | `/api/update-check` | `{current, latest, available, releaseUrl, asset}` — self-update check (2.0.0) |
+| GET | `/api/update-check` | `{current, latest, available, releaseUrl, asset, checkFailed, reason, source, stale}` — self-update check (2.0.0; failure reporting 2.1.3) |
 | POST | `/api/update` | Download + install the newest release, then restart |
 | GET | `/api/ignored` | List dismissed ("ignored") update row IDs |
 | POST | `/api/ignored` | `{rowId}` — hide an update from the list |
@@ -473,7 +490,13 @@ itself uses. DriverRadar queries it per hardware ID and verifies every package.
 
 **Will it install the wrong driver?**
 A package is only offered when its detail page lists the device's hardware ID and its
-version is newer. The INF is checked again after extraction, and `pnputil` enforces signing.
+version is newer. The check is subsystem-aware: a package pinning a different `SUBSYS`, or
+differing in a discriminating segment such as `CTLR_DEV`, is refused even when the VEN/DEV
+pair matches (the same chip on another PC maker's board would install nothing). Generic
+drivers that list the full hardware ID with no `SUBSYS` segment still match, because Windows
+binds them via compatible IDs. The INF is checked again after extraction — only INFs that
+can bind to this device are installed — the device version is verified afterwards, and
+`pnputil` enforces signing.
 
 **Does it work on Windows 10 / ARM64?**
 Yes by design: device matching is hardware-ID based and the app has no x64-only code. The

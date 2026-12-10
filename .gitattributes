@@ -16,4 +16,6 @@
 desktop/src-tauri/icons export-ignore
 desktop/appicon-1024.png export-ignore
 desktop/package-lock.json export-ignore
+# Screenshots and other docs are not runtime files, keep them out of the payload.
+docs export-ignore
 

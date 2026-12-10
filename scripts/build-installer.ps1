@@ -75,7 +75,10 @@ try {
   $zip = [System.IO.Compression.ZipFile]::Open($payload, 'Update')
   try {
     foreach ($entry in @($zip.Entries)) {
-      if ($entry.FullName -like 'installer/*') { $entry.Delete() }
+      # Installed copies do not need the installer's own source, docs or
+      # screenshots. docs is export-ignored in .gitattributes, this also covers
+      # rebuilds of older commits that shipped it.
+      if ($entry.FullName -like 'installer/*' -or $entry.FullName -like 'docs/*') { $entry.Delete() }
     }
   } finally {
     $zip.Dispose()

@@ -20,7 +20,7 @@ const appSettings = require('./lib/settings');
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 7788);
-const VERSION = '2.1.1';
+const VERSION = '2.1.2';
 const PLATFORM = process.platform;
 const IS_WINDOWS = PLATFORM === 'win32';
 
@@ -387,7 +387,14 @@ async function handleApi(req, res, url) {
   // Download progress for POST /api/update, polled by the banner while the
   // (large) installer file streams in. Reset at the start of each update.
   if (req.method === 'GET' && pathname === '/api/update-status') {
-    return json(res, 200, { update: updateState });
+    // The result of the last install, written by the helper while the app was
+    // closed. Only recent results are reported, so an old failure does not
+    // nag forever.
+    const last = selfupdate.readUpdateResult(DATA_DIR);
+    return json(res, 200, {
+      update: updateState,
+      lastUpdate: last && selfupdate.isRecentResult(last) ? last : null,
+    });
   }
 
   // App settings (auto-scan interval). Stored in data/settings.json.
@@ -421,47 +428,35 @@ async function handleApi(req, res, url) {
       return json(res, 200, { ok: true, needsOpen: true, file: downloaded.file, name: downloaded.name });
     }
     if (isSetupExe) {
-      // Silent install, and wait for the result. NSIS takes /S plus an explicit
-      // /D= folder: with the default folder it silently aborted on a fresh PC
-      // (found in testing). Installing into the folder the shell runs from
-      // keeps the update in place instead of adding a second copy.
+      // Hand the install to a helper process and exit, so the installer never
+      // runs with the app still open (NSIS aborts a silent install then, which
+      // is what made /S look like it did nothing). The helper waits for this
+      // process, closes the shell, creates the folder when there is no
+      // previous install, runs /S with an explicit /D=, then checks the
+      // version that landed and writes data/updates/last-update.json. The next
+      // start reads it, so a failure is reported instead of hidden.
       const installDir = selfupdate.desktopInstallDir(ROOT);
       const args = updater.installerArgs(downloaded.name, installDir);
-      updateState = { ...updateState, stage: 'installing', installDir, args };
-      const result = await selfupdate.installDesktopUpdate({
-        file: downloaded.file,
-        args,
-        dir: installDir,
-        latest: info.latest,
+      const launchExe = path.join(installDir, 'driver-radar-desktop.exe');
+      selfupdate.applyUpdateInBackground({
+        installer: downloaded.file,
+        installDir,
+        expectVersion: info.latest,
+        launchExe,
+        dataDir: DATA_DIR,
+        pid: process.pid,
       });
-      updateState = {
-        ...updateState,
-        stage: result.ok ? 'installed' : 'failed',
-        code: result.code,
-        installed: result.installed,
-      };
-      if (!result.ok) {
-        // Stay alive so the banner can show the reason. The old code exited
-        // 1.5 s after starting the installer, so a silent abort looked like a
-        // successful update and the user was told nothing.
-        return json(res, 500, {
-          error: result.reason,
-          name: downloaded.name,
-          installDir,
-          code: result.code,
-          installed: result.installed,
-        });
-      }
+      updateState = { ...updateState, stage: 'installing', installDir, args };
       json(res, 200, {
         ok: true,
         installing: true,
         name: downloaded.name,
         latest: info.latest,
         installDir,
-        installed: result.installed,
+        pending: true,
       });
-      // The new build is in place; exit so the shell restarts the engine.
-      setTimeout(() => process.exit(0), 1500);
+      // Let the answer leave, then exit so the helper can run the installer.
+      setTimeout(() => process.exit(0), 2500);
       return undefined;
     }
     // Portable ZIP: unpack over the running copy (data/ untouched), then exit

@@ -1504,5 +1504,45 @@
 
       runUpdateCheck();
       app.recheckUpdate = runUpdateCheck;
+
+      // The install runs while the app is closed. Read what happened and say
+      // it plainly: the app used to disappear and give no answer at all.
+      api('/api/update-status')
+        .then((data) => {
+          const last = data?.lastUpdate;
+          const banner = $('#updateBanner');
+          if (!last || !banner || last.pending) return;
+          if (last.ok) {
+            const text = $('#updateText');
+            if (text) text.textContent = `DriverRadar was updated to ${last.installed || 'the new version'}.`;
+            const notes = $('#updateNotes');
+            if (notes) notes.hidden = true;
+            const install = $('#updateInstall');
+            if (install) install.hidden = true;
+            const dismiss = $('#updateDismiss');
+            if (dismiss) dismiss.textContent = 'Dismiss';
+            banner.hidden = false;
+            return;
+          }
+          const text = $('#updateText');
+          if (text) {
+            text.textContent = `The last update failed: ${last.detail || 'the installer did not finish'}`;
+          }
+          const notes = $('#updateNotes');
+          if (notes) {
+            notes.textContent = `Nothing was changed. The downloaded installer is in the updates folder if you want to run it by hand.`;
+            notes.hidden = false;
+          }
+          const install = $('#updateInstall');
+          if (install) {
+            install.hidden = false;
+            install.textContent = 'Retry update';
+            install.dataset.mode = 'install';
+          }
+          const dismiss = $('#updateDismiss');
+          if (dismiss) dismiss.textContent = 'Dismiss';
+          banner.hidden = false;
+        })
+        .catch(() => {});
     });
 })();

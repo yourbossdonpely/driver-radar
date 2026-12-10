@@ -1,6 +1,6 @@
 [package]
 name = "driver-radar-desktop"
-version = "2.1.1"
+version = "2.1.2"
 description = "DriverRadar — Windows driver scanner and updater"
 authors = ["yourbossdonpely"]
 edition = "2021"

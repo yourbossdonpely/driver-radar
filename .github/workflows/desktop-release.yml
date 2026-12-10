@@ -142,7 +142,21 @@ jobs:
             exit 1
           fi
           printf 'uploading %s\n' "${files[@]}"
-          gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          # Three jobs upload to one release at the same time, and GitHub
+          # occasionally answers 502/422 mid-upload. Retry instead of failing
+          # the whole build on a transient error.
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"; then
+              uploaded=1
+              break
+            fi
+            echo "::warning::upload attempt $attempt failed; retrying in 20s"
+            sleep 20
+          done
+          if [ "${uploaded:-0}" != "1" ]; then
+            echo "::error::Could not upload the installers after 3 attempts."
+            exit 1
+          fi
 
       - name: Keep the installers as workflow artifacts too
         uses: actions/upload-artifact@v4

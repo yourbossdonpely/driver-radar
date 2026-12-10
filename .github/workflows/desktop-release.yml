@@ -1,14 +1,25 @@
 name: Desktop release
 
-# Builds the native Windows installer and attaches it to the GitHub Release for
-# the pushed tag. DriverRadar is a Windows application: the engine is PowerShell,
-# the PnP tree and pnputil, so there is nothing to package for macOS or Linux.
+# Builds the native desktop installers and attaches them to the GitHub Release
+# for the pushed tag. One release carries an installer for every platform:
+#
+#   | Runner          | Bundle  | Asset                         |
+#   |-----------------|---------|-------------------------------|
+#   | windows-latest  | NSIS    | DriverRadar_<version>_x64-setup.exe    |
+#   | macos-latest    | DMG     | DriverRadar_<version>_aarch64.dmg      |
+#   | ubuntu-latest   | AppImage| DriverRadar_<version>_amd64.AppImage   |
+#   | ubuntu-latest   | DEB     | DriverRadar_<version>_amd64.deb        |
+#
+# Windows is the only platform the driver engine (PowerShell, the PnP tree,
+# pnputil) can scan and update. On macOS and Linux the desktop app opens the
+# same UI and explains that PC drivers need the Windows build — the portable
+# ZIP and start.sh run the engine there for development and inspection.
 #
 # Tag the release after scripts/publish.ps1 has created it (that script also
 # uploads the portable ZIP and the classic Windows Setup.exe):
 #
-#   git tag v1.5.0
-#   git push origin v1.5.0
+#   git tag v2.0.0
+#   git push origin v2.0.0
 #
 # Or run this workflow by hand with an existing tag.
 
@@ -19,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to attach the installer to (for example v1.5.0)
+        description: Existing tag to attach the installers to (for example v2.0.0)
         required: true
 
 permissions:
@@ -27,9 +38,37 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win32
+            arch: x64
+            bundles: nsis
+            bundle-glob: 'desktop/src-tauri/target/release/bundle/nsis/*.exe'
+            artifact: driverradar-windows-x64
+          - os: macos-latest
+            platform: darwin
+            arch: arm64
+            bundles: dmg
+            bundle-glob: 'desktop/src-tauri/target/release/bundle/dmg/*.dmg'
+            artifact: driverradar-macos-arm64
+          - os: ubuntu-latest
+            platform: linux
+            arch: x64
+            bundles: appimage,deb
+            bundle-glob: 'desktop/src-tauri/target/release/bundle/**/DriverRadar_*'
+            artifact: driverradar-linux-x64
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Linux system dependencies (WebKitGTK for the Tauri webview)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - uses: actions/setup-node@v4
         with:
@@ -42,21 +81,21 @@ jobs:
           workspaces: desktop/src-tauri
 
       - name: Stage the engine and a bundled Node runtime
-        run: node scripts/stage-desktop.js --platform win32 --arch x64
+        run: node scripts/stage-desktop.js --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
       - name: Install the Tauri CLI
         working-directory: desktop
         run: npm install --no-audit --no-fund
 
-      - name: Build the installer
+      - name: Build the installers
         working-directory: desktop
         shell: bash
-        run: npx tauri build --bundles nsis
+        run: npx tauri build --bundles ${{ matrix.bundles }}
 
       # gh is preinstalled on the runner, and uploading directly keeps the asset
       # name exactly what the bundler produced instead of letting a wrapper
       # rebuild the project.
-      - name: Attach the installer to the release
+      - name: Attach the installers to the release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -64,17 +103,19 @@ jobs:
         run: |
           files=()
           while IFS= read -r -d '' file; do files+=("$file"); done < <(
-            find desktop/src-tauri/target -type f -name '*.exe' -path '*/bundle/nsis/*' -print0)
+            find desktop/src-tauri/target/release/bundle -type f \
+              \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \
+                 -o -name '*.msi' \) -print0)
           if [ ${#files[@]} -eq 0 ]; then
-            echo "::error::The NSIS installer was not produced."
+            echo "::error::No installers were produced for ${{ matrix.os }}."
             exit 1
           fi
           printf 'uploading %s\n' "${files[@]}"
           gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
 
-      - name: Keep the installer as a workflow artifact too
+      - name: Keep the installers as workflow artifacts too
         uses: actions/upload-artifact@v4
         with:
-          name: driverradar-windows-x64
-          path: desktop/src-tauri/target/release/bundle/nsis/*.exe
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.bundle-glob }}
           if-no-files-found: error

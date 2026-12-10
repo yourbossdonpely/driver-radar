@@ -13,11 +13,12 @@ const backup = require('./lib/backup');
 const ignored = require('./lib/ignored');
 const { DATA_DIR } = require('./lib/paths');
 const { checkAdmin, isAdminSync } = require('./lib/admin');
+const updater = require('./lib/updater');
 
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 7788);
-const VERSION = '1.5.2';
+const VERSION = '2.0.0';
 const PLATFORM = process.platform;
 const IS_WINDOWS = PLATFORM === 'win32';
 
@@ -341,12 +342,25 @@ async function handleApi(req, res, url) {
     if (!IS_WINDOWS) {
       return json(res, 400, { error: 'Elevation is a Windows feature.', platform: PLATFORM });
     }
+    if (isAdminSync()) {
+      return json(res, 409, { error: 'This process is already running as administrator.' });
+    }
+    // Desktop shell: the Tauri host re-launches itself elevated on every start
+    // (2.0.0), so a non-admin desktop sidebar cannot happen. If it ever does
+    // (old build), this hand-off cannot work while the shell owns the port.
+    if (process.env.DRIVERRADAR_DESKTOP === '1') {
+      return json(res, 409, {
+        error:
+          'The desktop app runs as administrator by design. Close it and reopen it; Windows will ask for approval.',
+      });
+    }
     // Absolute path: an elevated shell may not have the user PATH that holds node.
     // Start the supervisor (not the server directly) so the elevated instance is
     // also crash-protected and "Retry now" keeps working after the hand-off.
+    // --open reopens the browser once the elevated server answers.
     const nodeExe = process.execPath.replace(/'/g, "''");
     const script =
-      `Start-Process -FilePath '${nodeExe}' -ArgumentList 'supervisor.js' ` +
+      `Start-Process -FilePath '${nodeExe}' -ArgumentList 'supervisor.js','--open' ` +
       `-WorkingDirectory '${ROOT.replace(/'/g, "''")}' -Verb RunAs -WindowStyle Hidden`;
     const child = spawn('powershell.exe', ['-NoProfile', '-Command', script], {
       detached: true,
@@ -356,7 +370,76 @@ async function handleApi(req, res, url) {
     child.on('error', () => {});
     child.unref();
     json(res, 200, { ok: true, restarting: true });
-    setTimeout(() => process.exit(0), 900);
+    // Wait for the UAC prompt instead of racing it: exiting at 900 ms left the
+    // UI on a dead server until the elevated instance came up.
+    setTimeout(() => process.exit(0), 2500);
+    return undefined;
+  }
+
+  // Self-update (2.0.0): ask GitHub for the newest release.
+  if (req.method === 'GET' && pathname === '/api/update-check') {
+    return json(res, 200, await updater.checkForUpdate(VERSION));
+  }
+
+  // Download the update asset and install it, then restart.
+  if (req.method === 'POST' && pathname === '/api/update') {
+    const info = await updater.checkForUpdate(VERSION);
+    if (!info.available) return json(res, 409, { error: 'No newer release is available.' });
+    if (!info.asset) return json(res, 409, { error: 'This release has no asset for your platform.' });
+    const updatesDir = path.join(DATA_DIR, 'updates');
+    const downloaded = await updater.downloadUpdate(info.asset, updatesDir);
+    const isSetupExe = /setup\.exe$/i.test(downloaded.name);
+    const isZip = /\.zip$/i.test(downloaded.name);
+    if (!isSetupExe && !isZip) {
+      // DMG / AppImage / DEB / MSI: downloaded to the updates folder for the
+      // user to open. Nothing on macOS/Linux can be silently installed.
+      return json(res, 200, { ok: true, needsOpen: true, file: downloaded.file, name: downloaded.name });
+    }
+    if (isSetupExe) {
+      // NSIS silent update. The data folder (downloads, backups) is preserved
+      // by the installer. The user reopens DriverRadar when it finishes.
+      const child = spawn(downloaded.file, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true });
+      child.on('error', () => {});
+      child.unref();
+      json(res, 200, { ok: true, installing: true, name: downloaded.name, latest: info.latest });
+      setTimeout(() => process.exit(0), 1500);
+      return undefined;
+    }
+    // Portable ZIP: unpack over the running copy (data/ untouched), then exit
+    // so the supervisor restarts with the new engine.
+    const stage = path.join(updatesDir, `engine-${Date.now()}`);
+    await fsp.mkdir(stage, { recursive: true });
+    const psScript =
+      `Add-Type -AssemblyName System.IO.Compression.FileSystem; ` +
+      `[System.IO.Compression.ZipFile]::ExtractToDirectory('${downloaded.file.replace(/'/g, "''")}', '${stage.replace(/'/g, "''")}')`;
+    await new Promise((resolve, reject) => {
+      const c = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+        windowsHide: true,
+      });
+      c.on('error', reject);
+      c.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`Unpack failed (exit ${code}).`))));
+    });
+    const [top] = await fsp.readdir(stage).catch(() => []);
+    const srcRoot = top ? path.join(stage, top) : stage;
+    const SKIP = new Set(['data', 'desktop', 'dist', '.git']);
+    async function copyTree(src, dst) {
+      for (const entry of await fsp.readdir(src, { withFileTypes: true })) {
+        if (SKIP.has(entry.name)) continue;
+        const from = path.join(src, entry.name);
+        const to = path.join(dst, entry.name);
+        if (entry.isDirectory()) {
+          await fsp.mkdir(to, { recursive: true });
+          await copyTree(from, to);
+        } else if (entry.isFile()) {
+          await fsp.mkdir(path.dirname(to), { recursive: true });
+          await fsp.copyFile(from, to);
+        }
+      }
+    }
+    await copyTree(srcRoot, ROOT);
+    await fsp.rm(stage, { recursive: true, force: true }).catch(() => {});
+    json(res, 200, { ok: true, restarting: true, name: downloaded.name, latest: info.latest });
+    setTimeout(() => process.exit(0), 1500);
     return undefined;
   }
 

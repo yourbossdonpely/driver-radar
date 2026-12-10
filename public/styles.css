@@ -1635,6 +1635,22 @@ body.scanning .orb-glow {
   color: #b9ffe6;
 }
 
+.update-banner[hidden] {
+  display: none;
+}
+
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 20px 0;
+  padding: 10px 14px;
+  border: 1px solid rgba(75, 227, 176, 0.4);
+  border-radius: 10px;
+  background: rgba(75, 227, 176, 0.08);
+  font-size: 13px;
+}
+
 .offline-banner {
   position: fixed;
   top: 0;

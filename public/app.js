@@ -1212,6 +1212,22 @@
       if (!ok) toast('Still offline. Run start.cmd in the app folder.', 'bad');
     });
 
+    $('#updateInstall').addEventListener('click', async () => {
+      toast('Downloading the update…');
+      try {
+        const res = await api('/api/update', { method: 'POST', body: {} });
+        if (res.needsOpen) toast(`Downloaded ${res.name}. Open it to finish the update.`, 'good');
+        else if (res.installing) toast('Installing… the app will restart when it finishes.', 'good');
+        else if (res.restarting) toast('Update installed. Restarting…', 'good');
+      } catch (err) {
+        toast(err.message || 'Could not install the update.', 'bad');
+      }
+    });
+
+    $('#updateDismiss').addEventListener('click', () => {
+      $('#updateBanner').hidden = true;
+    });
+
     $('#jobClose').addEventListener('click', () => {
       $('#jobPanel').hidden = true;
     });
@@ -1327,5 +1343,15 @@
         const input = $('#backupDest');
         if (input && d.path) input.value = d.path;
       });
+      // Self-update (2.0.0): ask GitHub whether this build is current.
+      api('/api/update-check').then((info) => {
+        const banner = $('#updateBanner');
+        if (info?.available && banner) {
+          $('#updateText').textContent =
+            `DriverRadar ${info.current} → ${info.latest} is available` +
+            (info.asset ? ` (${info.asset.name}).` : '.');
+          banner.hidden = false;
+        }
+      }).catch(() => {});
     });
 })();

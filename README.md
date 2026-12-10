@@ -96,13 +96,15 @@ staging part on its own, and is the same script the release workflow runs.
 
 ### Install from a release
 
-Every release carries the native Windows desktop app **and** the original portable files:
+Version 2.0.0 ships an installer for every platform **and** the original portable files:
 
 | Platform | Asset | What it is |
 |---|---|---|
-| Windows 10/11 x64 | `DriverRadar_<version>_x64-setup.exe` | **Recommended.** Native desktop installer (Tauri). Installs per user in `%LOCALAPPDATA%\DriverRadar`, needs no administrator rights to install, bundles Node.js, adds Start Menu and Desktop shortcuts, and uninstalls from **Apps & features**. |
+| Windows 10/11 x64 | `DriverRadar_<version>_x64-setup.exe` | **Recommended.** Native desktop installer (Tauri). Installs per user in `%LOCALAPPDATA%\DriverRadar`, needs no administrator rights to install, bundles Node.js, adds Start Menu and Desktop shortcuts, and uninstalls from **Apps & features**. The app itself is administrator by design: it asks for approval once and then runs elevated, so driver updates never fail halfway. |
+| macOS Apple silicon | `DriverRadar_<version>_aarch64.dmg` | Desktop installer (Tauri). Opens the same UI; the driver scan is Windows-only (see below). |
+| Linux x64 | `DriverRadar_<version>_amd64.AppImage` / `.deb` | Desktop installers (Tauri). Same UI; the driver scan is Windows-only (see below). |
 | Windows 10/11 x64 | `DriverRadar-<version>-Setup.exe` | The original C# setup wizard. Same app and same first-run behaviour as the ZIP, kept so existing users are not stranded. |
-| Windows 10/11 x64 | `DriverRadar-<version>.zip` | **Portable ZIP**, unchanged. Extract anywhere and double-click `start.cmd`. |
+| Any (Node 20+) | `DriverRadar-<version>.zip` | **Portable ZIP**. Extract anywhere and double-click `start.cmd` (Windows) or run `start.sh` (macOS/Linux). |
 
 **Windows desktop app (recommended)**
 
@@ -110,8 +112,9 @@ Every release carries the native Windows desktop app **and** the original portab
    [**Releases**](https://github.com/yourbossdonpely/driver-radar/releases/latest).
 2. Run it. There is no wizard to click through: it installs for your account, creates the
    shortcuts and finishes.
-3. Launch **DriverRadar** from the Start Menu. It opens in its own window — no browser, no
-   terminal, no Node.js to install.
+3. Launch **DriverRadar** from the Start Menu. Windows asks for administrator approval and
+   the app reopens elevated — no browser, no terminal, no Node.js to install. Driver installs
+   then work without a second prompt.
 
 The installer is unsigned, so SmartScreen may say "Windows protected your PC": click
 **More info**, then **Run anyway**. WebView2 (the window engine) is already part of
@@ -135,6 +138,12 @@ With the ZIP, that is the whole install. `start.cmd` asks for administrator righ
 opens, installs Node.js if the machine has no usable runtime, starts the local server on
 `http://127.0.0.1:7788`, and opens your browser. The desktop installers skip all of that:
 Node.js is inside the installer and the window is the UI.
+
+The app **updates itself**. On every start it asks GitHub whether a newer release exists; when
+one does, a banner offers **Download & install**. The desktop installer updates in place (your
+downloads and driver backups are preserved) and the portable ZIP unpacks over itself, then
+restarts the engine. macOS/Linux builds download the matching installer for you to open, since
+nothing on those platforms can be silently installed.
 
 ### First run on a clean PC
 
@@ -227,6 +236,8 @@ node cli.js install     :: download + install all available updates (admin)
 | POST | `/api/open` | Open the downloads folder |
 | POST | `/api/elevate` | Restart the server elevated |
 | GET | `/api/health` | Liveness + admin flag |
+| GET | `/api/update-check` | `{current, latest, available, releaseUrl, asset}` — self-update check (2.0.0) |
+| POST | `/api/update` | Download + install the newest release, then restart |
 | GET | `/api/ignored` | List dismissed ("ignored") update row IDs |
 | POST | `/api/ignored` | `{rowId}` — hide an update from the list |
 | DELETE | `/api/ignored` | `{rowId}` — restore a hidden update |

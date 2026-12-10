@@ -17,6 +17,100 @@ use std::time::{Duration, Instant};
 
 use tauri::{Manager, RunEvent};
 
+// ---------------------------------------------------------------------------
+// Always run as administrator (2.0.0).
+//
+// Driver installs, pnputil and restore points all need elevation. The old
+// build started unelevated, so every update failed and the "Restart as
+// administrator" hand-off never worked in the desktop shell. The shell now
+// re-launches itself elevated before the window opens, so the app the user
+// sees is admin from the first second. `--driverradar-elevated` is passed to
+// the elevated copy so it does not loop if UAC is declined or unavailable.
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+mod elevate {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32", kind = "dylib")]
+    extern "system" {
+        fn IsUserAnAdmin() -> i32;
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+        fn MessageBoxW(
+            hwnd: *mut c_void,
+            lp_text: *const u16,
+            lp_caption: *const u16,
+            u_type: u32,
+        ) -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsString::from(s).as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    fn to_wide_path(s: &std::ffi::OsString) -> Vec<u16> {
+        s.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn is_elevated() -> bool {
+        unsafe { IsUserAnAdmin() != 0 }
+    }
+
+    /// Returns true when the process asked for elevation and should exit:
+    /// an elevated twin holds the window while this copy leaves.
+    pub fn ensure_elevated() -> bool {
+        if is_elevated() {
+            return false;
+        }
+        let args: Vec<String> = std::env::args().collect();
+        if args.iter().any(|a| a == "--driverradar-elevated") {
+            // Already tried once (UAC declined/unavailable); run unelevated
+            // rather than looping forever.
+            return false;
+        }
+        std::env::current_exe()
+            .ok()
+            .map(|exe| {
+                let file = to_wide_path(&exe.as_os_str().to_os_string());
+                let verb = to_wide("runas");
+                let params = to_wide("--driverradar-elevated");
+                let dir = to_wide("");
+                let result = unsafe {
+                    ShellExecuteW(
+                        std::ptr::null_mut(),
+                        verb.as_ptr(),
+                        file.as_ptr(),
+                        params.as_ptr(),
+                        dir.as_ptr(),
+                        1, // SW_SHOWNORMAL
+                    )
+                };
+                if result > 32 {
+                    return true;
+                }
+                // UAC declined or unavailable: tell the user, then keep going
+                // unelevated instead of trapping them in a re-launch loop.
+                let text = to_wide(
+                    "DriverRadar could not start as administrator. Driver installs need administrator rights.\n\nThe app will continue without them, but updates will be disabled.",
+                );
+                let caption = to_wide("DriverRadar");
+                unsafe {
+                    MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x40);
+                }
+                false
+            })
+            .unwrap_or(false)
+    }
+}
+
 const DEFAULT_PORT: u16 = 7788;
 /// How long the window shows its splash before it reports a backend failure.
 const START_TIMEOUT: Duration = Duration::from_secs(45);
@@ -224,6 +318,14 @@ fn watch(app: &tauri::AppHandle, resource_dir: &Path, data_dir: &Path, port: u16
 }
 
 fn main() {
+    // Administrator by default (2.0.0): re-launch elevated before the window.
+    #[cfg(windows)]
+    if elevate::ensure_elevated() {
+        // An elevated twin is starting; this copy must leave so there is only
+        // one window and one engine.
+        return;
+    }
+
     let app = tauri::Builder::default()
         .manage(Backend::default())
         .setup(|app| {

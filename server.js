@@ -20,7 +20,7 @@ const appSettings = require('./lib/settings');
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 7788);
-const VERSION = '2.1.3';
+const VERSION = '2.1.4';
 const PLATFORM = process.platform;
 const IS_WINDOWS = PLATFORM === 'win32';
 

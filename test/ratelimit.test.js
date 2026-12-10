@@ -73,7 +73,10 @@ async function main() {
         return new Response('', { status: 302, headers: { location: 'https://github.com/o/r/releases/tag/v2.1.1' } });
       }
       if (u.includes('/download/')) {
-        return new Response('', { status: opts.method === 'HEAD' ? 200 : 200 });
+        // Only the LATEST version's asset exists in the new release. Probing
+        // with the current version's file names (the old bug) must 404.
+        const exists = u.includes('/download/v2.1.1/DriverRadar-2.1.1');
+        return new Response('', { status: exists ? 200 : 404 });
       }
       return new Response('', { status: 404 });
     };
@@ -83,6 +86,7 @@ async function main() {
     assert.equal(web.latest, '2.1.1');
     assert.equal(web.source, 'web');
     assert.ok(web.asset && web.asset.url.includes('/download/v2.1.1/'), 'asset url built from the release page');
+    assert.ok(web.asset.name.includes('2.1.1'), 'probed asset is the new release file, not the current version file');
     assert.ok(fs.existsSync(cacheFile), 'a good answer is cached');
 
     // 2. Everything blocked, but a saved answer exists -> use it, say it is old.
